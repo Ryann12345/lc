@@ -104,29 +104,40 @@
           <span class="node-label-text">{{ node.label }}</span>
         </div>
 
-        <transition name="fade">
+        <div class="connection-points">
           <div
-            v-if="hoveredNodeId === node.id || isNodeSelected(node) || isDrawingConnection"
-            class="connection-points"
+            class="connection-point top"
+            @mousedown.stop="handleConnectionPointMouseDown($event, node, 'top')"
+            @mouseenter="hoverConnectionPoint(node, 'top')"
+            @mouseleave="leaveConnectionPoint()"
           >
-            <div
-              class="connection-point top"
-              @mousedown.stop="handleConnectionPointMouseDown($event, node, 'top')"
-            />
-            <div
-              class="connection-point right"
-              @mousedown.stop="handleConnectionPointMouseDown($event, node, 'right')"
-            />
-            <div
-              class="connection-point bottom"
-              @mousedown.stop="handleConnectionPointMouseDown($event, node, 'bottom')"
-            />
-            <div
-              class="connection-point left"
-              @mousedown.stop="handleConnectionPointMouseDown($event, node, 'left')"
-            />
+            <div class="connection-point-inner"></div>
           </div>
-        </transition>
+          <div
+            class="connection-point right"
+            @mousedown.stop="handleConnectionPointMouseDown($event, node, 'right')"
+            @mouseenter="hoverConnectionPoint(node, 'right')"
+            @mouseleave="leaveConnectionPoint()"
+          >
+            <div class="connection-point-inner"></div>
+          </div>
+          <div
+            class="connection-point bottom"
+            @mousedown.stop="handleConnectionPointMouseDown($event, node, 'bottom')"
+            @mouseenter="hoverConnectionPoint(node, 'bottom')"
+            @mouseleave="leaveConnectionPoint()"
+          >
+            <div class="connection-point-inner"></div>
+          </div>
+          <div
+            class="connection-point left"
+            @mousedown.stop="handleConnectionPointMouseDown($event, node, 'left')"
+            @mouseenter="hoverConnectionPoint(node, 'left')"
+            @mouseleave="leaveConnectionPoint()"
+          >
+            <div class="connection-point-inner"></div>
+          </div>
+        </div>
 
         <div
           v-if="isNodeSelected(node)"
@@ -139,11 +150,54 @@
         </div>
       </div>
     </div>
+
+    <div class="minimap-container" v-if="nodes.length > 0" @mousedown.prevent="handleMinimapMouseDown">
+      <div class="minimap-header">
+        <span>迷你地图</span>
+        <el-icon @click.stop="toggleMinimap"><Close /></el-icon>
+      </div>
+      <div class="minimap-content" ref="minimapContent">
+        <svg
+          class="minimap-svg"
+          :width="minimapSize.width"
+          :height="minimapSize.height"
+          :viewBox="`0 0 ${canvasSize.width} ${canvasSize.height}`"
+          preserveAspectRatio="xMidYMid meet"
+        >
+          <rect
+            v-for="node in nodes"
+            :key="'mini-' + node.id"
+            :x="node.x"
+            :y="node.y"
+            :width="node.width"
+            :height="node.height"
+            :fill="isNodeSelected(node) ? '#409eff' : node.color"
+            :opacity="0.8"
+            :rx="node.shape === 'oval' ? '50%' : '4'"
+          />
+          <line
+            v-for="conn in connections"
+            :key="'mini-conn-' + conn.id"
+            :x1="getMiniConnectionX1(conn)"
+            :y1="getMiniConnectionY1(conn)"
+            :x2="getMiniConnectionX2(conn)"
+            :y2="getMiniConnectionY2(conn)"
+            :stroke="isConnectionSelected(conn) ? '#409eff' : '#909399'"
+            :stroke-width="isConnectionSelected(conn) ? '4' : '2'"
+          />
+        </svg>
+        <div
+          class="minimap-viewport"
+          :style="viewportStyle"
+          @mousedown.stop="handleViewportMouseDown"
+        ></div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useFlowStore } from '../stores/flow.js'
 
 const props = defineProps({
@@ -153,7 +207,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['zoom-in', 'zoom-out'])
+const emit = defineEmits(['zoom-in', 'zoom-out', 'scroll-to'])
 
 const flowStore = useFlowStore()
 
@@ -186,10 +240,88 @@ const drawingConnectionEnd = ref({ x: 0, y: 0 })
 const connectionStartNode = ref(null)
 const connectionStartDirection = ref('')
 
+const showMinimap = ref(true)
+const minimapContent = ref(null)
+const minimapSize = ref({ width: 200, height: 150 })
+const viewportScrollLeft = ref(0)
+const viewportScrollTop = ref(0)
+const isDraggingViewport = ref(false)
+const viewportDragStartPos = ref({ x: 0, y: 0 })
+const viewportStartScroll = ref({ x: 0, y: 0 })
+
 const wrapperStyle = computed(() => ({
   transform: `scale(${props.scale})`,
   transformOrigin: 'top left'
 }))
+
+const viewportStyle = computed(() => {
+  const containerWidth = canvasContainer.value?.clientWidth || 800
+  const containerHeight = canvasContainer.value?.clientHeight || 600
+
+  const scaleX = minimapSize.value.width / canvasSize.value.width
+  const scaleY = minimapSize.value.height / canvasSize.value.height
+
+  return {
+    left: (viewportScrollLeft.value / props.scale) * scaleX + 'px',
+    top: (viewportScrollTop.value / props.scale) * scaleY + 'px',
+    width: (containerWidth / props.scale) * scaleX + 'px',
+    height: (containerHeight / props.scale) * scaleY + 'px'
+  }
+})
+
+function getMiniConnectionX1(conn) {
+  const fromNode = nodes.value.find(n => n.id === conn.from)
+  return fromNode ? fromNode.x + fromNode.width / 2 : 0
+}
+
+function getMiniConnectionY1(conn) {
+  const fromNode = nodes.value.find(n => n.id === conn.from)
+  return fromNode ? fromNode.y + fromNode.height / 2 : 0
+}
+
+function getMiniConnectionX2(conn) {
+  const toNode = nodes.value.find(n => n.id === conn.to)
+  return toNode ? toNode.x + toNode.width / 2 : 0
+}
+
+function getMiniConnectionY2(conn) {
+  const toNode = nodes.value.find(n => n.id === conn.to)
+  return toNode ? toNode.y + toNode.height / 2 : 0
+}
+
+function toggleMinimap() {
+  showMinimap.value = !showMinimap.value
+}
+
+function handleMinimapMouseDown(event) {
+  if (event.target.classList.contains('minimap-viewport')) return
+  const rect = minimapContent.value.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+
+  const scaleX = minimapSize.value.width / canvasSize.value.width
+  const scaleY = minimapSize.value.height / canvasSize.value.height
+
+  const containerWidth = canvasContainer.value?.clientWidth || 800
+  const containerHeight = canvasContainer.value?.clientHeight || 600
+
+  viewportScrollLeft.value = (x / scaleX) * props.scale - (containerWidth / 2)
+  viewportScrollTop.value = (y / scaleY) * props.scale - (containerHeight / 2)
+
+  if (canvasContainer.value) {
+    canvasContainer.value.scrollLeft = viewportScrollLeft.value
+    canvasContainer.value.scrollTop = viewportScrollTop.value
+  }
+}
+
+function handleViewportMouseDown(event) {
+  isDraggingViewport.value = true
+  viewportDragStartPos.value = { x: event.clientX, y: event.clientY }
+  viewportStartScroll.value = {
+    x: viewportScrollLeft.value,
+    y: viewportScrollTop.value
+  }
+}
 
 function isNodeSelected(node) {
   return selectedNode.value?.id === node.id
@@ -356,6 +488,23 @@ function handleNodeMouseDown(event, node) {
 }
 
 function handleMouseMove(event) {
+  if (isDraggingViewport.value) {
+    const dx = (event.clientX - viewportDragStartPos.value.x) / props.scale
+    const dy = (event.clientY - viewportDragStartPos.value.y) / props.scale
+
+    const scaleX = minimapSize.value.width / canvasSize.value.width
+    const scaleY = minimapSize.value.height / canvasSize.value.height
+
+    viewportScrollLeft.value = viewportStartScroll.value.x + (dx / scaleX) * props.scale
+    viewportScrollTop.value = viewportStartScroll.value.y + (dy / scaleY) * props.scale
+
+    if (canvasContainer.value) {
+      canvasContainer.value.scrollLeft = viewportScrollLeft.value
+      canvasContainer.value.scrollTop = viewportScrollTop.value
+    }
+    return
+  }
+
   if (isDragging.value && dragNode.value) {
     const dx = (event.clientX - dragStartPos.value.x) / props.scale
     const dy = (event.clientY - dragStartPos.value.y) / props.scale
@@ -421,6 +570,11 @@ function handleMouseMove(event) {
 }
 
 function handleMouseUp(event) {
+  if (isDraggingViewport.value) {
+    isDraggingViewport.value = false
+    return
+  }
+
   if (isDragging.value && dragNode.value) {
     const dx = (event.clientX - dragStartPos.value.x)
     const dy = (event.clientY - dragStartPos.value.y)
@@ -484,6 +638,12 @@ function handleConnectionPointMouseDown(event, node, direction) {
   flowStore.startDrawingConnection(node.id, point.x, point.y)
 }
 
+function hoverConnectionPoint(node, direction) {
+}
+
+function leaveConnectionPoint() {
+}
+
 function handleWheel(event) {
   event.preventDefault()
   if (event.ctrlKey || event.metaKey) {
@@ -495,14 +655,27 @@ function handleWheel(event) {
   }
 }
 
+function handleContainerScroll() {
+  if (canvasContainer.value) {
+    viewportScrollLeft.value = canvasContainer.value.scrollLeft
+    viewportScrollTop.value = canvasContainer.value.scrollTop
+  }
+}
+
 onMounted(() => {
   window.addEventListener('mousemove', handleMouseMove)
   window.addEventListener('mouseup', handleMouseUp)
+  if (canvasContainer.value) {
+    canvasContainer.value.addEventListener('scroll', handleContainerScroll)
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('mousemove', handleMouseMove)
   window.removeEventListener('mouseup', handleMouseUp)
+  if (canvasContainer.value) {
+    canvasContainer.value.removeEventListener('scroll', handleContainerScroll)
+  }
 })
 </script>
 
@@ -599,43 +772,129 @@ onUnmounted(() => {
 
 .connection-point {
   position: absolute;
-  width: 12px;
-  height: 12px;
-  background: #fff;
-  border: 2px solid #409eff;
+  width: 16px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 3px solid #409eff;
   border-radius: 50%;
   pointer-events: auto;
   cursor: crosshair;
-  transition: transform 0.2s ease, background-color 0.2s ease;
+  transition: transform 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(64, 158, 255, 0.3);
+}
+
+.connection-point-inner {
+  width: 6px;
+  height: 6px;
+  background: #409eff;
+  border-radius: 50%;
+  transition: background-color 0.2s ease, transform 0.2s ease;
 }
 
 .connection-point:hover {
-  transform: scale(1.3);
+  transform: scale(1.4);
   background-color: #409eff;
+  border-color: #1890ff;
+  box-shadow: 0 4px 12px rgba(64, 158, 255, 0.5);
+}
+
+.connection-point:hover .connection-point-inner {
+  background-color: #fff;
+  transform: scale(1.2);
 }
 
 .connection-point.top {
-  top: -6px;
+  top: -8px;
   left: 50%;
-  margin-left: -6px;
+  margin-left: -8px;
 }
 
 .connection-point.bottom {
-  bottom: -6px;
+  bottom: -8px;
   left: 50%;
-  margin-left: -6px;
+  margin-left: -8px;
 }
 
 .connection-point.left {
-  left: -6px;
+  left: -8px;
   top: 50%;
-  margin-top: -6px;
+  margin-top: -8px;
 }
 
 .connection-point.right {
-  right: -6px;
+  right: -8px;
   top: 50%;
-  margin-top: -6px;
+  margin-top: -8px;
+}
+
+.minimap-container {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: 220px;
+  height: 170px;
+  background: #fff;
+  border: 1px solid #dcdfe6;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+}
+
+.minimap-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  background: #f5f7fa;
+  border-bottom: 1px solid #e4e7ed;
+  font-size: 12px;
+  color: #606266;
+}
+
+.minimap-header .el-icon {
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+  transition: background-color 0.2s ease;
+}
+
+.minimap-header .el-icon:hover {
+  background-color: #e4e7ed;
+}
+
+.minimap-content {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.minimap-svg {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 8px);
+}
+
+.minimap-viewport {
+  position: absolute;
+  border: 2px solid #409eff;
+  background: rgba(64, 158, 255, 0.1);
+  cursor: move;
+  z-index: 10;
+  transition: background-color 0.2s ease;
+}
+
+.minimap-viewport:hover {
+  background: rgba(64, 158, 255, 0.2);
 }
 
 .resize-handles {
